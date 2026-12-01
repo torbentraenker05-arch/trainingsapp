@@ -5,13 +5,14 @@ const REST = new Set(["rest", "recovery"]);
 const sec = (a, b) => (new Date(b).getTime() - new Date(a).getTime()) / 1000;
 
 // bytes: ZIP von Garmin (oder direkt .fit).
-// Ergebnis: { thr, values: [s…] Zeit bis Puls < thr je Pause, censored, avgSec, reps: [{ m, sec, hr }] tatsächliche Intervalle }
+// Ergebnis: { thr, values: [s…] Zeit bis Puls < thr je Pause, censored, avgSec, reps: [{ m, sec, hr }] tatsächliche Intervalle,
+//   laps: [{ m, sec, hr, max, i }] alle Runden des Laufs (für Tests und Zonen) }
 export function analyzeRecovery(bytes, { Decoder, Stream, unzipSync }, thr = 130) {
   let fit = bytes;
   if (bytes[0] === 0x50 && bytes[1] === 0x4b) { // "PK" = ZIP
     const files = unzipSync(bytes);
     const name = Object.keys(files).find(n => n.toLowerCase().endsWith(".fit"));
-    if (!name) return { thr, values: [], censored: 0, avgSec: null, reps: [] };
+    if (!name) return { thr, values: [], censored: 0, avgSec: null, reps: [], laps: [] };
     fit = files[name];
   }
   const decoder = new Decoder(Stream.fromByteArray(fit));
@@ -36,5 +37,7 @@ export function analyzeRecovery(bytes, { Decoder, Stream, unzipSync }, thr = 130
     else { values.push(Math.round(dur)); censored++; }
   }
   const avgSec = values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : null;
-  return { thr, values, censored, avgSec, reps };
+  const all = laps.slice(0, 80).map(l => ({ m: Math.round(l.totalDistance || 0), sec: Math.round((l.totalTimerTime ?? l.totalElapsedTime ?? 0) * 10) / 10,
+    hr: l.avgHeartRate ?? null, max: l.maxHeartRate ?? null, i: String(l.intensity || "") }));
+  return { thr, values, censored, avgSec, reps, laps: all };
 }

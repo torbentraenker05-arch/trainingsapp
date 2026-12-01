@@ -95,7 +95,7 @@ async function analyzeRecent(db: SupabaseClient, userId: string, thr: number) {
     try {
       const bytes = await garminBytes(db, userId, "/download-service/files/activity/" + w.garmin_id);
       const rec = analyzeRecovery(bytes, { Decoder, Stream, unzipSync }, thr);
-      await db.from("workouts").update({ fit_checked: true, recovery: rec.values.length || rec.reps.length ? rec : null }).eq("id", w.id);
+      await db.from("workouts").update({ fit_checked: true, recovery: rec.values.length || rec.reps.length || rec.laps.length ? rec : null }).eq("id", w.id);
       if (rec.values.length) n++;
     } catch (e) {
       console.warn("fit", w.garmin_id, (e as Error).message);
