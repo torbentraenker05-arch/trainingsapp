@@ -137,7 +137,9 @@ async function settingsOf(db: SupabaseClient, userId: string): Promise<Cfg> {
 export async function importGarmin(db: SupabaseClient, userId: string, a: any, cfg: Cfg) {
   const typeKey = String(a.activityType?.typeKey || "other");
   if (SKIP.has(typeKey)) return "skipped";
-  const sport = cfg.map[typeKey] || guessSport(typeKey);
+  // HIIT zählt als Ganzkörper-Krafteinheit, mit Vermerk in der Beschreibung
+  const hiit = /hiit/i.test(typeKey) || /hiit/i.test(String(a.activityName || ""));
+  const sport = hiit ? "gym" : cfg.map[typeKey] || guessSport(typeKey);
   const date = String(a.startTimeLocal || a.startTimeGMT || "").slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return "skipped";
   const dur = Math.round(((a.duration || a.movingDuration || a.elapsedDuration || 0) / 60) * 10) / 10;
@@ -154,21 +156,34 @@ export async function importGarmin(db: SupabaseClient, userId: string, a: any, c
     // Laufband & Co.: Pace ohne GPS ist nur geschätzt (zählt nicht für Pace-Zonen-Vorschläge)
     indoor: /treadmill|indoor|virtual/.test(typeKey),
     source: "garmin", locked: true, deleted: false,
+    ...(hiit ? { focus: "full" } : {}),
+  };
+  // Vermerk an eine vorhandene Beschreibung anhängen (z. B. die der geplanten Einheit)
+  const markHiit = async (id: string) => {
+    if (!hiit) return;
+    const { data: w } = await db.from("workouts").select("note").eq("id", id).maybeSingle();
+    const note = w?.note || "";
+    if (!/HIIT/.test(note)) await db.from("workouts").update({ note: note ? note + " · HIIT-Workout" : "HIIT-Workout" }).eq("id", id);
   };
 
   const { data: existing } = await db.from("workouts").select("id").eq("user_id", userId).eq("garmin_id", a.activityId).maybeSingle();
-  if (existing) { await db.from("workouts").update(data).eq("id", existing.id); return "updated"; }
+  // Schon importiert: nur Messwerte aktualisieren – Sportart/Fokus/Tag bleiben, falls du sie in der App umgestellt hast
+  if (existing) {
+    const { sport: _s, focus: _f, date: _d, ...values } = data as Record<string, unknown>;
+    await db.from("workouts").update(values).eq("id", existing.id);
+    return "updated";
+  }
 
   // Schon per CSV (oder von Hand) eingetragen? Gleicher Tag, gleiche Sportart, Dauer ±3 min
   const { data: same } = await db.from("workouts").select("id,duration_min")
     .eq("user_id", userId).eq("date", date).eq("sport", sport).eq("status", "done").eq("deleted", false).is("garmin_id", null);
   const dup = (same || []).find((w: any) => Math.abs((Number(w.duration_min) || 0) - dur) <= 3);
-  if (dup) { await db.from("workouts").update(data).eq("id", dup.id); return "linked"; }
+  if (dup) { await db.from("workouts").update(data).eq("id", dup.id); await markHiit(dup.id); return "linked"; }
 
   const planned = await findPlanned(db, userId, date, sport);
-  if (planned) { await db.from("workouts").update(data).eq("id", planned.id); return "matched"; }
+  if (planned) { await db.from("workouts").update(data).eq("id", planned.id); await markHiit(planned.id); return "matched"; }
 
-  await db.from("workouts").insert({ id: newId(), user_id: userId, title: a.activityName ? String(a.activityName).slice(0, 120) : null, ...data });
+  await db.from("workouts").insert({ id: newId(), user_id: userId, title: a.activityName ? String(a.activityName).slice(0, 120) : null, ...(hiit ? { note: "HIIT-Workout" } : {}), ...data });
   return "created";
 }
 
@@ -189,6 +204,10 @@ async function rematch(db: SupabaseClient, userId: string) {
     // erst die Kopie lösen (garmin_id ist eindeutig), dann die geplante Einheit abhaken
     await db.from("workouts").update({ deleted: true, garmin_id: null }).eq("id", w.id);
     await db.from("workouts").update(data).eq("id", p.id);
+    if (/HIIT/.test(w.note || "")) {
+      const { data: pw } = await db.from("workouts").select("note").eq("id", p.id).maybeSingle();
+      if (!/HIIT/.test(pw?.note || "")) await db.from("workouts").update({ note: pw?.note ? pw.note + " · HIIT-Workout" : "HIIT-Workout" }).eq("id", p.id);
+    }
     n++;
   }
   return n;
