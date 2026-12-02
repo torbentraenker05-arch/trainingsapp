@@ -148,7 +148,8 @@ export const store = {
       }
       ws = ws.filter(x => {
         const sv = server.get(x.row.id);
-        const stale = sv && ((sv.garmin_id && sv.garmin_id !== x.row.garmin_id) || (sv.deleted && x.row.garmin_id));
+        // bewusstes Löschen (z. B. beim manuellen Zuordnen) gewinnt immer
+        const stale = sv && !x.row.deleted && ((sv.garmin_id && sv.garmin_id !== x.row.garmin_id) || (sv.deleted && x.row.garmin_id));
         if (stale) done(x.key);
         return !stale;
       });

@@ -192,6 +192,36 @@ export function toggleDone(id) {
   toast(plan ? "Erledigt – zählt jetzt in deiner Statistik" : "Wieder auf geplant gesetzt");
 }
 
+// ---------- Garmin-Einheit einer geplanten Einheit zuordnen ----------
+// Kandidaten: offene geplante Einheiten von 2 Tagen vorher bis 2 Tage nachher
+function assignCandidates(w) {
+  if (w.source !== "garmin" || w.planId || w.status !== "done") return [];
+  const a = addDaysStr(w.date, -2), b = addDaysStr(w.date, 2);
+  return store.allWorkouts().filter(x => x.status === "planned" && x.date >= a && x.date <= b)
+    .sort((x, y) => Math.abs(parse(x.date) - parse(w.date)) - Math.abs(parse(y.date) - parse(w.date)) || (x.sport === w.sport ? -1 : 0) - (y.sport === w.sport ? -1 : 0));
+}
+function assignHTML(w) {
+  const list = assignCandidates(w);
+  if (!list.length) return "";
+  const lbl = x => { const s = sportOf(store.settings, x.sport); return `${longDate(x.date).split(",")[0].slice(0, 2)} ${parse(x.date).getDate()}.${parse(x.date).getMonth() + 1}. · ${x.title || s.label + (x.sport === "gym" && FOCUS[x.focus] ? " · " + FOCUS[x.focus] : "")}${x.durationMin ? " (" + Math.round(x.durationMin) + " min)" : ""}`; };
+  return `<div class="field"><label for="f-assign">Einer geplanten Einheit zuordnen</label>
+    <div class="row"><select class="in grow" id="f-assign">${list.map(x => `<option value="${esc(x.id)}">${esc(lbl(x))}</option>`).join("")}</select><button type="button" class="btn secondary" id="assignBtn">Zuordnen</button></div>
+    <span class="hint">Die geplante Einheit wird mit diesen Garmin-Werten abgehakt, diese separate Einheit verschwindet.</span></div>`;
+}
+function bindAssign(w, close) {
+  const btn = $("#assignBtn"); if (!btn) return;
+  btn.onclick = () => {
+    const p = store.workouts.get($("#f-assign").value); if (!p) return;
+    const keep = ["date", "distanceKm", "durationMin", "avgHr", "maxHr", "elevM", "trimp", "garminId", "indoor", "recovery"];
+    const merged = { ...p, status: "done", source: "garmin", locked: true };
+    for (const k of keep) merged[k] = w[k] ?? null;
+    if (w.note && !(p.note || "").includes(w.note)) merged.note = p.note ? p.note + " · " + w.note : w.note;
+    // Reihenfolge wichtig: erst die Garmin-Kopie lösen (garmin_id ist eindeutig), dann die geplante Einheit abhaken
+    store.putWorkouts([{ ...w, deleted: true, garminId: null }, merged]);
+    close(); toast("Zugeordnet und abgehakt");
+  };
+}
+
 // ---------- Formular ----------
 export function openSheet(w) {
   const isNew = !w; const t = todayStr();
@@ -219,7 +249,8 @@ export function openSheet(w) {
       <div class="field"><label for="f-rep">Wiederholen</label><select class="in" id="f-rep"><option value="0">Nicht wiederholen</option><option value="1">Jeden Tag</option><option value="7">Jede Woche</option><option value="14">Alle 2 Wochen</option></select></div>
       <div class="field" id="repUntilField" hidden><label for="f-until">Bis einschließlich</label><input type="date" id="f-until" value="${ymd(addDays(parse(w.date), 27))}"></div>
     </div>` : ""}
-    ${w.source === "garmin" ? `<p class="hint">Aus Garmin importiert. Änderungen dort überschreiben diese Werte beim nächsten Abgleich.</p>` : ""}
+    ${w.source === "garmin" ? `<p class="hint">Aus Garmin importiert. Messwerte werden beim nächsten Abgleich aktualisiert, Sportart und Fokus bleiben so, wie du sie hier einstellst.</p>` : ""}
+    ${assignHTML(w)}
     ${w.planId && !isNew ? `<p class="hint">Teil deines Plans. Wenn du hier etwas änderst, bleibt die Einheit beim Neuberechnen des Plans erhalten.</p>` : ""}
     <div class="actions" id="f-actions">
       ${isNew ? "<span></span>" : `<button type="button" class="btn danger" id="delBtn">Löschen</button>`}
@@ -245,6 +276,7 @@ export function openSheet(w) {
   $("#f-status").onclick = e => { const b = e.target.closest("button[data-st]"); if (!b) return; status = b.dataset.st; $$("#f-status button").forEach(x => x.setAttribute("aria-pressed", x === b)); upd(); };
   $("#closeSheet").onclick = close;
   $("#ov").addEventListener("click", e => { if (e.target.id === "ov") close(); });
+  bindAssign(w, close);
   const del = $("#delBtn");
   if (del) del.onclick = () => {
     const series = w.seriesId ? store.allWorkouts().filter(x => x.seriesId === w.seriesId && x.status === "planned" && x.id !== w.id && x.date >= w.date) : [];
