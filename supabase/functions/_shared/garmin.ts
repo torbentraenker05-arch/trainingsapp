@@ -185,7 +185,8 @@ export async function importGarmin(db: SupabaseClient, userId: string, a: any, c
   const planned = await findPlanned(db, userId, date, sport);
   if (planned) { await db.from("workouts").update(data).eq("id", planned.id); await markHiit(planned.id); return "matched"; }
 
-  await db.from("workouts").insert({ id: newId(), user_id: userId, title: a.activityName ? String(a.activityName).slice(0, 120) : null, ...(hiit ? { note: "HIIT-Workout" } : {}), ...data });
+  // Kein Titel: die App zeigt dann die Sportart („Titel = Sportart“), Inhalt steht in der Beschreibung
+  await db.from("workouts").insert({ id: newId(), user_id: userId, title: null, ...(hiit ? { note: "HIIT-Workout" } : {}), ...data });
   return "created";
 }
 
@@ -203,6 +204,8 @@ async function rematch(db: SupabaseClient, userId: string) {
     const keep = ["date", "sport", "status", "distance_km", "duration_min", "avg_hr", "max_hr", "elev_m", "trimp", "garmin_id", "indoor", "source", "locked", "recovery", "fit_checked"];
     const data: Record<string, unknown> = {};
     for (const k of keep) data[k] = w[k];
+    // HIIT bleibt Ganzkörper, auch wenn die geplante Krafteinheit einen anderen Fokus hatte
+    if (/HIIT/.test(w.note || "")) data.focus = "full";
     // erst die Kopie lösen (garmin_id ist eindeutig), dann die geplante Einheit abhaken
     await db.from("workouts").update({ deleted: true, garmin_id: null }).eq("id", w.id);
     await db.from("workouts").update(data).eq("id", p.id);
