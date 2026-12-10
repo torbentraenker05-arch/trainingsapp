@@ -166,10 +166,12 @@ export async function importGarmin(db: SupabaseClient, userId: string, a: any, c
     if (!/HIIT/.test(note)) await db.from("workouts").update({ note: note ? note + " · HIIT-Workout" : "HIIT-Workout" }).eq("id", id);
   };
 
-  const { data: existing } = await db.from("workouts").select("id").eq("user_id", userId).eq("garmin_id", a.activityId).maybeSingle();
+  const { data: existing } = await db.from("workouts").select("id,deleted").eq("user_id", userId).eq("garmin_id", a.activityId).maybeSingle();
+  // In der App gelöscht: so lassen, nicht wieder herstellen
+  if (existing?.deleted) return "skipped";
   // Schon importiert: nur Messwerte aktualisieren – Sportart/Fokus/Tag bleiben, falls du sie in der App umgestellt hast
   if (existing) {
-    const { sport: _s, focus: _f, date: _d, ...values } = data as Record<string, unknown>;
+    const { sport: _s, focus: _f, date: _d, deleted: _x, ...values } = data as Record<string, unknown>;
     await db.from("workouts").update(values).eq("id", existing.id);
     return "updated";
   }

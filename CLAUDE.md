@@ -20,7 +20,8 @@ Gesprochen und geschrieben wird **Deutsch** – Oberfläche, Commit-Nachrichten,
 - `store.js` – lokaler Cache (localStorage) + Outbox, Sync mit Supabase (`push` dann `pull`), `callGarmin`, `autoGarmin`
 - `planner.js` – Plan-Algorithmus (Phasen, Umfang, Intervall-Typen mit Steigerung, Bausteine, Verteilung auf Tage)
 - `plan-ui.js` – Plan-Tab: Übersicht, Assistent (Ziel → Termine → Bausteine → Zonen → Vorschau), Regeln, Claude-Brücke
-- `proposals.js` – Vorschläge im Kalender (verpasste Einheiten, Wochenanpassung, Pace-Zonen, Maximalpuls)
+- `proposals.js` – Vorschläge im Kalender (Garmin-Einheit zuordnen, verpasste Einheiten, Wochenanpassung, Pace-Zonen, Maximalpuls);
+  Plan-Einheiten, die länger als 14 Tage offen sind, setzt `store.expireOld()` automatisch auf „verfallen“
 - `stats.js`, `profile.js`, `sports.js` (Sportarten, Zonen, TRIMP), `util.js`, `config.js` (URL + Publishable Key)
 
 ## Datenmodell (Supabase, alle Tabellen mit RLS „nur eigene Zeilen“)
@@ -39,7 +40,8 @@ Gesprochen und geschrieben wird **Deutsch** – Oberfläche, Commit-Nachrichten,
   (gleicher Tag+Sport → gleicher Tag+Gruppe [Cross untereinander, Kraft jeder Fokus] → gestern → morgen).
 - HIIT → Kraft · Ganzkörper mit Vermerk „HIIT-Workout“. Laufband/indoor → `indoor = true`.
 - Danach: `rematch` (ungeplante Garmin-Einheiten der letzten 14 Tage zuordnen) und FIT-Auswertung (max. 8 Läufe/Abgleich).
-- Die App gleicht beim Öffnen ab, höchstens alle 30 min.
+- Die App gleicht beim Öffnen ab, höchstens alle 30 min. Der Sync-Knopf oben gleicht Garmin sofort ab.
+- In der App gelöschte Garmin-Einheiten werden beim Abgleich übersprungen (nicht wiederhergestellt).
 
 ## Ausrollen
 - **App:** committen, nach `main` pushen → GitHub Pages. Bei jeder Änderung an App-Dateien `VERSION` in `sw.js` erhöhen.
