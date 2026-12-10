@@ -31,6 +31,7 @@ function renderSync() {
   const p = store.pending();
   let cls = "local", txt = "Offline";
   if (!store.uid) { txt = "Abgemeldet"; }
+  else if (store._garminBusy) { cls = "cloud"; txt = "Garmin…"; }
   else if (store.syncing) { cls = "cloud"; txt = "Synchronisiere…"; }
   else if (store.online && !p) { cls = "cloud"; txt = "Synchronisiert"; }
   else if (p) txt = (store.online ? "" : "Offline · ") + p + " ausstehend";
@@ -109,6 +110,7 @@ function renderCal() {
       </div>
       <div class="cal"><div class="cal-grid" id="calGrid"></div></div>
       <div class="legend" id="legend"></div>
+      <p class="hint weekline" id="weekLine"></p>
       <div class="dayhead">
         <div><div class="label" id="dayLabel"></div><h2 id="dayTitle"></h2></div>
         <button class="btn" id="addBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Training</button>
@@ -175,8 +177,23 @@ export function entryHTML(w, showDate, pos) {
   ].join("");
   return `<div class="entry${plan ? " plan" : ""}" style="--c:${s.c}"><button class="entry-main" data-edit="${esc(w.id)}"><span class="sw"></span><span class="t">${name}${sub}${chips}</span><span class="date">${showDate ? dt.getDate() + "." + (dt.getMonth() + 1) + "." : pos ? `<span class="slotlbl">${pos}.</span>` : ""}</span>${bits.length ? `<span class="m">${bits.join(" · ")}</span>` : ""}${w.note ? `<span class="n">${!plan && w.planId ? "<b>Geplant:</b> " : ""}${esc(w.note)}</span>` : ""}</button>${check}</div>`;
 }
+// Eine Zeile zur Woche des gewählten Tags: erledigt / noch geplant, Lauf-km
+function weekLineText(s) {
+  const mon = ymd(mondayOf(parse(s))), sun = addDaysStr(mon, 6);
+  const wk = store.allWorkouts().filter(w => w.date >= mon && w.date <= sun && w.sport !== "stretch");
+  if (!wk.length) return "";
+  const done = wk.filter(w => w.status === "done"), plan = wk.filter(w => w.status === "planned"), missed = wk.length - done.length - plan.length;
+  const km = l => l.filter(w => w.sport === "run").reduce((a, w) => a + (+w.distanceKm || 0), 0);
+  const parts = [`<b>KW ${isoWeek(parse(mon))}:</b> ${done.length} erledigt`];
+  if (plan.length) parts[0] += `, ${plan.length} noch geplant`;
+  if (missed) parts[0] += `, ${missed} verfallen`;
+  const kd = km(done), kp = km(plan);
+  if (kd || kp) parts.push(`Laufen ${fmtKm(kd)} km${kp ? ` (+ ${fmtKm(kp)} km geplant)` : ""}`);
+  return parts.join(" · ");
+}
 function renderDay() {
   const s = ui.sel, t = todayStr();
+  $("#weekLine").innerHTML = weekLineText(s);
   $("#dayLabel").textContent = s === t ? "Heute" : s === addDaysStr(t, 1) ? "Morgen" : s === addDaysStr(t, -1) ? "Gestern" : "KW " + isoWeek(parse(s));
   $("#dayTitle").textContent = longDate(s);
   const list = store.allWorkouts().filter(w => w.date === s && w.status !== "missed").sort(bySlot);
@@ -189,7 +206,7 @@ export function toggleDone(id) {
   const w = store.workouts.get(id); if (!w) return;
   const plan = w.status === "planned";
   store.putWorkout({ ...w, status: plan ? "done" : "planned", locked: plan ? true : w.locked });
-  toast(plan ? "Erledigt – zählt jetzt in deiner Statistik" : "Wieder auf geplant gesetzt");
+  toast(plan ? "Erledigt – zählt jetzt in deiner Statistik" : "Wieder auf geplant gesetzt", () => store.putWorkouts([w], { force: true }));
 }
 
 // ---------- Garmin-Einheit einer geplanten Einheit zuordnen ----------
@@ -212,13 +229,8 @@ function bindAssign(w, close) {
   const btn = $("#assignBtn"); if (!btn) return;
   btn.onclick = () => {
     const p = store.workouts.get($("#f-assign").value); if (!p) return;
-    const keep = ["date", "distanceKm", "durationMin", "avgHr", "maxHr", "elevM", "trimp", "garminId", "indoor", "recovery"];
-    const merged = { ...p, status: "done", source: "garmin", locked: true };
-    for (const k of keep) merged[k] = w[k] ?? null;
-    if (w.note && !(p.note || "").includes(w.note)) merged.note = p.note ? p.note + " · " + w.note : w.note;
-    // Reihenfolge wichtig: erst die Garmin-Kopie lösen (garmin_id ist eindeutig), dann die geplante Einheit abhaken
-    store.putWorkouts([{ ...w, deleted: true, garminId: null }, merged]);
-    close(); toast("Zugeordnet und abgehakt");
+    const undo = store.assignGarmin(w, p);
+    close(); toast("Zugeordnet und abgehakt", undo);
   };
 }
 
@@ -282,8 +294,9 @@ export function openSheet(w) {
     const series = w.seriesId ? store.allWorkouts().filter(x => x.seriesId === w.seriesId && x.status === "planned" && x.id !== w.id && x.date >= w.date) : [];
     $("#f-actions").innerHTML = `<div class="confirm">${series.length ? "Nur diese Einheit löschen oder auch die " + series.length + " folgenden geplanten der Serie?" : "Wirklich löschen?"}<button type="button" class="btn danger" id="yesDel">${series.length ? "Nur diese" : "Ja, löschen"}</button>${series.length ? '<button type="button" class="btn danger" id="serDel">Ganze Serie</button>' : ""}<button type="button" class="btn secondary" id="noDel">Abbrechen</button></div>`;
     $("#noDel").onclick = () => { close(); openSheet(w); };
-    $("#yesDel").onclick = () => { store.removeWorkout(w.id); close(); toast("Training gelöscht"); };
-    if (series.length) $("#serDel").onclick = () => { for (const x of [w, ...series]) store.removeWorkout(x.id); close(); toast((series.length + 1) + " Einheiten gelöscht"); };
+    const restore = list => () => store.putWorkouts(list, { force: true });
+    $("#yesDel").onclick = () => { store.removeWorkout(w.id); close(); toast("Training gelöscht", restore([w])); };
+    if (series.length) $("#serDel").onclick = () => { store.putWorkouts([w, ...series].map(x => ({ ...x, deleted: true }))); close(); toast((series.length + 1) + " Einheiten gelöscht", restore([w, ...series])); };
   };
   f.onsubmit = e => {
     e.preventDefault();
@@ -325,7 +338,15 @@ export function openSheet(w) {
 
 // ---------- Start ----------
 $("#tabs").addEventListener("click", e => { const b = e.target.closest("button[data-v]"); if (b) setView(b.dataset.v); });
-$("#sync").onclick = () => store.sync();
+// Sync-Knopf: Daten abgleichen und, wenn verbunden, sofort Garmin abholen
+$("#sync").onclick = async () => {
+  await store.sync();
+  if (!store.garmin) return;
+  try {
+    const r = await autoGarmin(true);
+    if (r) { const n = r.created + r.matched + (r.rematched || 0) + r.linked; toast(n ? "Garmin: " + n + " neue Einheit" + (n === 1 ? "" : "en") : "Garmin: nichts Neues"); }
+  } catch (e) { toast("Garmin: " + e.message); }
+};
 store.on(() => render(true));
 sb.auth.onAuthStateChange((ev, session) => { if (ev === "SIGNED_OUT") { store.uid = null; renderAuth(); renderSync(); } else if (session) start(session); });
 sb.auth.getSession().then(({ data }) => start(data.session));

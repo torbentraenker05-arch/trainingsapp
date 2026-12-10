@@ -43,7 +43,14 @@ export const lsGet = (k, f) => { try { const v = localStorage.getItem(k); return
 export const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* voll oder gesperrt */ } };
 export const clone = o => JSON.parse(JSON.stringify(o));
 
-export function toast(t) {
+// undo: Funktion für den Knopf „Rückgängig“ (Hinweis bleibt dann etwas länger stehen)
+export function toast(t, undo = null) {
   const el = $("#toast"); el.textContent = t; el.hidden = false;
-  clearTimeout(toast._t); toast._t = setTimeout(() => el.hidden = true, 2800);
+  if (undo) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "toast-undo"; b.textContent = "Rückgängig";
+    b.onclick = () => { clearTimeout(toast._t); el.hidden = true; undo(); };
+    el.append(" ", b);
+  }
+  clearTimeout(toast._t); toast._t = setTimeout(() => el.hidden = true, undo ? 6000 : 2800);
 }

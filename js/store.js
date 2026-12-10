@@ -71,12 +71,16 @@ export const store = {
     this.persist(); this.emit(); this.flushSoon();
     return row;
   },
-  putWorkouts(list) {
+  // force: Rückgängig – gewinnt beim Senden auch gegen Garmin-Stände auf dem Server
+  putWorkouts(list, { force = false } = {}) {
     const now = new Date().toISOString();
     for (const w of list) {
-      const row = { ...w, id: w.id || newId(), updatedAt: now };
+      const { _force, ...clean } = w;
+      const row = { ...clean, id: w.id || newId(), updatedAt: now };
       this.workouts.set(row.id, row);
-      this.outbox["w:" + row.id] = row;
+      // neu einreihen, damit die Reihenfolge der Liste beim Senden gilt (garmin_id ist eindeutig)
+      delete this.outbox["w:" + row.id];
+      this.outbox["w:" + row.id] = force ? { ...row, _force: true } : row;
     }
     this.persist(); this.emit(); this.flushSoon();
   },
@@ -111,6 +115,7 @@ export const store = {
       try { await this.push(); } catch (e) { console.warn("push", e); }
       await this.pull();
       this.online = true;
+      this.expireOld();
     } catch (e) {
       console.warn("sync", e);
       this.online = false;
@@ -138,7 +143,7 @@ export const store = {
       }
     };
     const ps = entries.filter(([k]) => k.startsWith("p:")).map(([key, r]) => ({ key, row: toDb(r, P_COLS, P_DEFAULTS) }));
-    let ws = entries.filter(([k]) => k.startsWith("w:")).map(([key, r]) => ({ key, row: toDb(r, W_COLS, W_DEFAULTS) }));
+    let ws = entries.filter(([k]) => k.startsWith("w:")).map(([key, r]) => ({ key, row: toDb(r, W_COLS, W_DEFAULTS), force: !!r._force }));
     // Von Garmin abgehakte Einheiten gewinnen gegen ältere lokale Stände (z. B. noch „geplant“ auf dem Gerät)
     if (ws.length) {
       const server = new Map();
@@ -149,7 +154,7 @@ export const store = {
       ws = ws.filter(x => {
         const sv = server.get(x.row.id);
         // bewusstes Löschen (z. B. beim manuellen Zuordnen) gewinnt immer
-        const stale = sv && !x.row.deleted && ((sv.garmin_id && sv.garmin_id !== x.row.garmin_id) || (sv.deleted && x.row.garmin_id));
+        const stale = sv && !x.force && !x.row.deleted && ((sv.garmin_id && sv.garmin_id !== x.row.garmin_id) || (sv.deleted && x.row.garmin_id));
         if (stale) done(x.key);
         return !stale;
       });
@@ -182,6 +187,26 @@ export const store = {
     this.garmin = gk || null;
     this.lastPull = maxTs;
   },
+  // Plan-Einheiten, die länger als 14 Tage offen sind, verfallen (die Vorschläge decken nur 14 Tage ab)
+  expireOld() {
+    const d = new Date(); d.setDate(d.getDate() - 14);
+    const limit = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    const old = this.allWorkouts().filter(w => w.status === "planned" && w.planId && w.date < limit);
+    if (old.length) this.putWorkouts(old.map(w => ({ ...w, status: "missed" })));
+  },
+
+  // Garmin-Einheit w mit den Messwerten einer geplanten Einheit p zusammenführen; gibt die alten Stände zurück (für Rückgängig)
+  assignGarmin(w, p) {
+    const keep = ["date", "distanceKm", "durationMin", "avgHr", "maxHr", "elevM", "trimp", "garminId", "indoor", "recovery"];
+    const merged = { ...p, status: "done", source: "garmin", locked: true };
+    for (const k of keep) merged[k] = w[k] ?? null;
+    if (w.note && !(p.note || "").includes(w.note)) merged.note = p.note ? p.note + " · " + w.note : w.note;
+    // Reihenfolge wichtig: erst die Garmin-Kopie lösen (garmin_id ist eindeutig), dann die geplante Einheit abhaken
+    this.putWorkouts([{ ...w, deleted: true, garminId: null }, merged]);
+    // Rückgängig: erst die geplante Einheit lösen, dann die Garmin-Einheit wiederherstellen
+    return () => this.putWorkouts([p, w], { force: true });
+  },
+
   async fullResync() { this.lastPull = null; await this.sync(); },
 };
 
@@ -194,12 +219,15 @@ function mergeSettings(s) {
 export const callGarmin = (action, extra) => callFn("garmin", action, extra);
 
 // Garmin automatisch abgleichen, wenn der letzte Abgleich länger als 30 min her ist
-export async function autoGarmin() {
+// force: sofort abgleichen (Sync-Knopf oben)
+export async function autoGarmin(force = false) {
   const g = store.garmin;
   if (!g || !navigator.onLine || store._garminBusy) return;
-  if (g.last_sync && Date.now() - new Date(g.last_sync).getTime() < 30 * 60e3) return;
-  store._garminBusy = true;
-  try { await callGarmin("sync"); await store.sync(); } catch (e) { console.warn("garmin", e); } finally { store._garminBusy = false; }
+  if (!force && g.last_sync && Date.now() - new Date(g.last_sync).getTime() < 30 * 60e3) return;
+  store._garminBusy = true; store.emit();
+  try { const r = await callGarmin("sync"); await store.sync(); return r; }
+  catch (e) { console.warn("garmin", e); if (force) throw e; }
+  finally { store._garminBusy = false; store.emit(); }
 }
 
 async function callFn(fn, action, extra = {}) {
