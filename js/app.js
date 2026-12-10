@@ -1,5 +1,5 @@
 // App-Start, Navigation, Login, Kalender und Eintrags-Formular
-import { $, $$, esc, ymd, parse, addDays, mondayOf, isoWeek, longDate, todayStr, fmtKm, fmtDur, fmtPace, num, MONTHS, toast, addDaysStr } from "./util.js";
+import { $, $$, esc, ymd, parse, addDays, mondayOf, isoWeek, longDate, todayStr, fmtKm, fmtDur, fmtPace, num, MONTHS, toast, addDaysStr, shortDate } from "./util.js";
 import { sb, store, autoGarmin } from "./store.js";
 import { sportsOf, sportOf, FOCUS, trimp } from "./sports.js";
 import { renderPlan } from "./plan-ui.js";
@@ -110,7 +110,7 @@ function renderCal() {
       </div>
       <div class="cal"><div class="cal-grid" id="calGrid"></div></div>
       <div class="legend" id="legend"></div>
-      <p class="hint weekline" id="weekLine"></p>
+      <div class="panel weekline" id="weekLine"></div>
       <div class="dayhead">
         <div><div class="label" id="dayLabel"></div><h2 id="dayTitle"></h2></div>
         <button class="btn" id="addBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Training</button>
@@ -177,23 +177,30 @@ export function entryHTML(w, showDate, pos) {
   ].join("");
   return `<div class="entry${plan ? " plan" : ""}" style="--c:${s.c}"><button class="entry-main" data-edit="${esc(w.id)}"><span class="sw"></span><span class="t">${name}${sub}${chips}</span><span class="date">${showDate ? dt.getDate() + "." + (dt.getMonth() + 1) + "." : pos ? `<span class="slotlbl">${pos}.</span>` : ""}</span>${bits.length ? `<span class="m">${bits.join(" · ")}</span>` : ""}${w.note ? `<span class="n">${!plan && w.planId ? "<b>Geplant:</b> " : ""}${esc(w.note)}</span>` : ""}</button>${check}</div>`;
 }
-// Eine Zeile zur Woche des gewählten Tags: erledigt / noch geplant, Lauf-km
-function weekLineText(s) {
+// Wochenfortschritt des gewählten Tags als farbige Balken: je Einheit ein Stück in der Farbe der Sportart
+// (voll = erledigt, blass = noch geplant, grau gestreift = verfallen), darunter Lauf-km erledigt vs. geplant
+function weekLineHTML(s) {
   const mon = ymd(mondayOf(parse(s))), sun = addDaysStr(mon, 6);
   const wk = store.allWorkouts().filter(w => w.date >= mon && w.date <= sun && w.sport !== "stretch");
   if (!wk.length) return "";
+  const order = { done: 0, planned: 1, missed: 2 };
+  wk.sort((a, b) => order[a.status] - order[b.status] || a.date.localeCompare(b.date) || bySlot(a, b));
   const done = wk.filter(w => w.status === "done"), plan = wk.filter(w => w.status === "planned"), missed = wk.length - done.length - plan.length;
+  const segs = wk.map(w => {
+    const sp = sportOf(store.settings, w.sport);
+    const st = w.status === "done" ? "erledigt" : w.status === "planned" ? "geplant" : "verfallen";
+    return `<i class="seg-${w.status}" style="--c:${sp.c}" title="${esc(shortDate(w.date) + " " + sp.label + " – " + st)}"></i>`;
+  }).join("");
   const km = l => l.filter(w => w.sport === "run").reduce((a, w) => a + (+w.distanceKm || 0), 0);
-  const parts = [`<b>KW ${isoWeek(parse(mon))}:</b> ${done.length} erledigt`];
-  if (plan.length) parts[0] += `, ${plan.length} noch geplant`;
-  if (missed) parts[0] += `, ${missed} verfallen`;
-  const kd = km(done), kp = km(plan);
-  if (kd || kp) parts.push(`Laufen ${fmtKm(kd)} km${kp ? ` (+ ${fmtKm(kp)} km geplant)` : ""}`);
-  return parts.join(" · ");
+  const kd = km(done), kp = km(plan), kt = kd + kp;
+  const head = `<b>KW ${isoWeek(parse(mon))}</b> · ${done.length} von ${wk.length} erledigt${missed ? ` · ${missed} verfallen` : ""}`;
+  const runRow = kt > 0 ? `<div class="bar-row" style="--c:var(--run)"><span>Laufen</span><div class="bar-track"><div class="bar-fill" style="width:${(kd / kt * 100).toFixed(0)}%"></div></div><span class="r">${fmtKm(kd)}/${fmtKm(kt)} km</span></div>` : "";
+  return `<div class="hint">${head}</div>
+    <div class="bar-row"><span>Einheiten</span><div class="wsegs" role="img" aria-label="${done.length} von ${wk.length} Einheiten erledigt">${segs}</div><span class="r">${done.length}/${wk.length}</span></div>${runRow}`;
 }
 function renderDay() {
   const s = ui.sel, t = todayStr();
-  $("#weekLine").innerHTML = weekLineText(s);
+  $("#weekLine").innerHTML = weekLineHTML(s);
   $("#dayLabel").textContent = s === t ? "Heute" : s === addDaysStr(t, 1) ? "Morgen" : s === addDaysStr(t, -1) ? "Gestern" : "KW " + isoWeek(parse(s));
   $("#dayTitle").textContent = longDate(s);
   const list = store.allWorkouts().filter(w => w.date === s && w.status !== "missed").sort(bySlot);
