@@ -2,7 +2,7 @@
 import { esc, ymd, parse, addDays, mondayOf, todayStr, shortDate, WD, fmtTime, parseTime, toast, addDaysStr } from "./util.js";
 import { store } from "./store.js";
 import { sportOf, paceZones } from "./sports.js";
-import { rescheduleOptions, weekBalance } from "./planner.js";
+import { rescheduleOptions, weekBalance, CROSS_SPORTS, labelOf } from "./planner.js";
 
 const dismissed = k => store.settings.dismissed.includes(k);
 function dismiss(k) { store.saveSettings({ dismissed: [...store.settings.dismissed.slice(-200), k] }); }
@@ -14,8 +14,29 @@ export function proposals() {
   const cfg = plan ? { ...plan.config, start: plan.start, end: plan.end } : null;
   const z = store.settings.zones;
 
+  // 0. Ungeplante Garmin-Einheiten der letzten 14 Tage, zu denen eine offene geplante Einheit (±2 Tage) passt:
+  //     gleiche Sportart oder gleiche Gruppe (Cross untereinander, Kraft jeder Fokus). Höchstens 3 auf einmal.
+  const group = sp => CROSS_SPORTS.includes(sp) ? CROSS_SPORTS : [sp];
+  const used = new Set();
+  const loose = all.filter(w => w.source === "garmin" && w.status === "done" && !w.planId && w.date >= addDaysStr(t, -14))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  let nAs = 0;
+  for (const w of loose) {
+    if (nAs >= 3) break;
+    const g = group(w.sport), a = addDaysStr(w.date, -2), b = addDaysStr(w.date, 2);
+    const p = all.filter(x => x.status === "planned" && x.date >= a && x.date <= b && g.includes(x.sport) && !used.has(x.id))
+      .sort((x, y) => Math.abs(parse(x.date) - parse(w.date)) - Math.abs(parse(y.date) - parse(w.date)) || (x.sport === w.sport ? -1 : 0) - (y.sport === w.sport ? -1 : 0))[0];
+    if (!p) continue;
+    const k = "as:" + w.id + ":" + p.id;
+    if (dismissed(k)) continue;
+    used.add(p.id); nAs++;
+    const dur = x => x.durationMin ? " (" + Math.round(x.durationMin) + " min)" : "";
+    out.push({ key: k, text: `Garmin: <b>${esc(labelOf(w))}</b>${dur(w)} vom ${wd(w.date)} ${shortDate(w.date)} als geplante Einheit <b>${esc(labelOf(p))}</b> vom ${wd(p.date)} ${shortDate(p.date)} abhaken?`,
+      actions: [["Zuordnen", () => { const undo = store.assignGarmin(w, p); toast("Zugeordnet und abgehakt", undo); }], ["Nein", () => dismiss(k)]] });
+  }
+
   // 1. Verpasste Einheiten der letzten 14 Tage
-  const missed = all.filter(w => w.status === "planned" && w.date < t && w.date >= addDaysStr(t, -14) && w.planId);
+  const missed = all.filter(w => w.status === "planned" && w.date < t && w.date >= addDaysStr(t, -14) && w.planId && !used.has(w.id));
   const easy = [];
   for (const w of missed) {
     if (w.isKey && cfg) {
